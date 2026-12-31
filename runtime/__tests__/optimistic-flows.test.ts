@@ -4,7 +4,7 @@ import '../../tests/helpers/cloud-link-platform';
 import { describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 
-import { reconcileProjectSessionSelection, rememberOpenedSession } from '@/runtime/core/project-session-selection';
+import { canonicalWorkspaceScopeKey, reconcileProjectSessionSelection, rememberOpenedSession, rememberedSessionForWorkspace } from '@/runtime/core/project-session-selection';
 import { createSessionNavigationCommands } from '@/runtime/core/commands/session-navigation';
 import { getLiveTranscriptBuffer } from '@/features/chat/model/live-transcript';
 import { forgetSessionCreation, recentlyCreatedSessionIds, sessionCreationCommands } from '@/features/sessions/services/session-creation';
@@ -216,6 +216,48 @@ describe('local-first session selection', () => {
     context.select({ currentSessionId: 'gone' });
     await expect(context.ensureActiveSession()).resolves.toBe('newest');
     expect(context.read().currentSessionId).toBe('newest');
+  });
+
+  it('prefers the remembered selection after refreshing an empty cold-start catalog', async () => {
+    let context!: ReturnType<typeof sessionNavigationFixture>;
+    context = sessionNavigationFixture([], {
+      refreshSessions: async () => { context.writeSessions([{ id: 'newest' }, { id: 'remembered' }]); },
+    });
+    context.select({ currentSessionId: 'remembered' });
+
+    await expect(context.ensureActiveSession()).resolves.toBe('remembered');
+    expect(context.read().currentSessionId).toBe('remembered');
+  });
+
+  it('keeps a remembered selection while the catalog is empty and canonicalizes placeholder scopes', () => {
+    const scopeKey = '["conn",""]';
+    const canonical = canonicalWorkspaceScopeKey(scopeKey, 'conn', '/repo');
+    expect(canonical).toBe('["conn","/repo"]');
+    expect(canonicalWorkspaceScopeKey(scopeKey, 'conn', '')).toBe(scopeKey);
+    expect(rememberedSessionForWorkspace({
+      connectionId: 'conn', directory: '/repo',
+      lastOpenedSession: { scopeKey: canonical, sessionId: 'ses_last' },
+    })).toBe('ses_last');
+    expect(rememberedSessionForWorkspace({
+      connectionId: 'conn', directory: '/other',
+      lastOpenedSession: { scopeKey: canonical, sessionId: 'ses_last' },
+    })).toBeUndefined();
+    expect(rememberedSessionForWorkspace({
+      connectionId: 'conn', directory: '/repo', currentSessionId: 'ses_other',
+      lastOpenedSession: { scopeKey: canonical, sessionId: 'ses_last' },
+    })).toBeUndefined();
+
+    const setCurrentSessionId = vi.fn();
+    reconcileProjectSessionSelection({
+      sessions: [], currentSessionId: 'ses_last', explicitSessionId: undefined,
+      keepCurrentSession: true, setCurrentSessionId, clearExplicitSessionId: vi.fn(),
+    });
+    expect(setCurrentSessionId).not.toHaveBeenCalled();
+    reconcileProjectSessionSelection({
+      sessions: [{ id: 'newest' }], currentSessionId: 'ses_last', explicitSessionId: undefined,
+      keepCurrentSession: true, setCurrentSessionId, clearExplicitSessionId: vi.fn(),
+    });
+    expect(setCurrentSessionId).not.toHaveBeenCalled();
   });
 
   it('remembers only a defined session and skips an identical write', () => {

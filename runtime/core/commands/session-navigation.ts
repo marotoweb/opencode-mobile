@@ -155,9 +155,10 @@ export function createSessionNavigationCommands({ store, queryClient, connection
         if (!hasTarget) await sources.refreshSessions();
         if (!isCurrent()) return undefined;
         const refreshed = queryClient.getQueryData<Session[]>(key) ?? [];
+        const selectedSession = selectedId ? refreshed.find(({ id }) => id === selectedId) : undefined;
         const session = pendingTarget
           ? refreshed.find(({ id }) => id === pendingTarget.sessionId)
-          : refreshed.find((item) => !item.time?.archived) ?? await createSession(target, scopeKey, revision);
+          : selectedSession ?? refreshed.find((item) => !item.time?.archived) ?? await createSession(target, scopeKey, revision);
         if (!session || !isCurrent()) return undefined;
         setSelection(scopeKey, { currentSessionId: session.id });
         void revalidateSession(session.id, { silent: false, force: true }).catch(() => undefined);

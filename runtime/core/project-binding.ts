@@ -18,7 +18,9 @@ import type { createPromptCommands } from './commands/prompt';
 import type { createSessionCommands } from './commands/session';
 import type { createTerminalRuntime } from './commands/terminal';
 import type { createCoreEvents } from './events';
-import { reconcileProjectSessionSelection, rememberOpenedSession } from './project-session-selection';
+import {
+  canonicalWorkspaceScopeKey, reconcileProjectSessionSelection, rememberOpenedSession, rememberedSessionForWorkspace,
+} from './project-session-selection';
 import { EMPTY_CHAT, type ChatUiState } from './store';
 
 type Manager = NonNullable<ReturnType<CommandContext['connections']['get']>>;
@@ -64,6 +66,20 @@ export function createProjectBinding(dependencies: ProjectRuntimeDependencies, m
   };
   const currentSessionIdRef = { get current() { return selection()?.currentSessionId; } };
   const { setSelection, setMcpAuthPrompt } = readState();
+  let restoredRememberedSession: string | undefined;
+  function restoreLastOpenedSession() {
+    const remembered = readState().shell.lastOpenedSession;
+    const directory = readDirectory();
+    if (!remembered || !directory) return;
+    const marker = `${remembered.scopeKey}\n${remembered.sessionId}`;
+    if (restoredRememberedSession === marker) return;
+    const sessionId = rememberedSessionForWorkspace({
+      connectionId, directory, currentSessionId: selection()?.currentSessionId, lastOpenedSession: remembered,
+    });
+    if (!sessionId) return;
+    restoredRememberedSession = marker;
+    setSelection(scopeKey, { currentSessionId: sessionId });
+  }
   const sessions = sessionCatalogAccess(queryClient, identity, client);
   const approvals = approvalsAccess(queryClient, identity, client);
   const diffs = createDiffCatalog(queryClient, identity, client);
@@ -199,6 +215,7 @@ export function createProjectBinding(dependencies: ProjectRuntimeDependencies, m
     boot?: boolean; visible: boolean; policies?: ReturnType<typeof readState>['shell']['sessionNotificationPolicies'] } | undefined;
 
   function sync(visible: boolean, demanded: boolean) {
+    restoreLastOpenedSession();
     const state = readState();
     const selected = selection();
     const currentSessionId = selected?.currentSessionId;
@@ -255,15 +272,21 @@ export function createProjectBinding(dependencies: ProjectRuntimeDependencies, m
       if (currentSessionId) {
         recentSessionIds = [currentSessionId, ...recentSessionIds.filter((id) => id !== currentSessionId)].slice(0, 3);
         rememberOpenedSession({
-          scopeKey, currentSessionId, lastOpenedSession: state.shell.lastOpenedSession,
+          scopeKey: canonicalWorkspaceScopeKey(scopeKey, connectionId, readDirectory()),
+          currentSessionId, lastOpenedSession: state.shell.lastOpenedSession,
           setLastOpenedSession: (value) => state.setShellValue('lastOpenedSession', value),
         });
       }
       transcript.hydrate(currentSessionId, () => currentSessionIdRef.current === currentSessionId);
     }
     if (last?.sessions !== sessionList || last.sessionId !== currentSessionId || last.explicit !== selected?.explicitSessionId) {
+      const remembered = state.shell.lastOpenedSession;
+      const rememberedHere = remembered && (remembered.scopeKey === scopeKey
+        || remembered.scopeKey === canonicalWorkspaceScopeKey(scopeKey, connectionId, readDirectory()))
+        ? remembered.sessionId : undefined;
       reconcileProjectSessionSelection({
         sessions: sessionList, currentSessionId, explicitSessionId: selected?.explicitSessionId,
+        keepCurrentSession: Boolean(rememberedHere && rememberedHere === currentSessionId),
         setCurrentSessionId: (id) => setSelection(scopeKey, { currentSessionId: id }),
         clearExplicitSessionId: () => setSelection(scopeKey, { explicitSessionId: undefined }),
       });
